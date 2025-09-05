@@ -15,7 +15,6 @@ clap = { version = "4.0", features = ["derive"] }
 anyhow = "1.0"
 maxminddb = "0.23"
 image = "0.24"
-plotters = "0.3"
 geo = "0.27"
 geojson = "0.24"
 kml = "0.7"
@@ -27,3 +26,11 @@ futures = "0.3"
 log = "0.4"
 env_logger = "0.10"
 ipnet = "2.9"
+# GIS and mapping libraries
+raster = "0.2"
+imageproc = "0.23"
+rusttype = "0.9"
+# For drawing on images
+cairo-rs = { version = "0.20", features = ["png"] }
+# Alternative: use skia-safe or tiny-skia for 2D graphics
+tiny-skia = "0.11"
