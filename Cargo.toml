@@ -30,6 +30,7 @@ ipnet = "2.9"
 raster = "0.2"
 imageproc = "0.23"
 rusttype = "0.9"
+findfont = "0.2"
 # For drawing on images
 cairo-rs = { version = "0.20", features = ["png"] }
 # Alternative: use skia-safe or tiny-skia for 2D graphics

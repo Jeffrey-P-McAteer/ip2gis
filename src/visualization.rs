@@ -4,6 +4,9 @@ use geo::Point;
 use geojson::GeoJson;
 use std::fs;
 use std::path::PathBuf;
+use rusttype::{Font, Scale, point};
+use imageproc::drawing::{draw_text_mut, draw_line_segment_mut};
+use findfont::find;
 
 use crate::geolocation::Location;
 use crate::routing::{RoutingPath, CableType};
@@ -21,6 +24,16 @@ const CABLE_TERRESTRIAL: Rgb<u8> = Rgb([0, 128, 0]); // Green
 const IP_SOURCE: Rgb<u8> = Rgb([255, 0, 0]);         // Red
 const IP_DEST: Rgb<u8> = Rgb([255, 165, 0]);         // Orange
 const WAYPOINT_COLOR: Rgb<u8> = Rgb([255, 255, 0]);  // Yellow
+const LABEL_TEXT_COLOR: Rgb<u8> = Rgb([255, 255, 255]); // White
+const LABEL_LINE_COLOR: Rgb<u8> = Rgb([200, 200, 200]); // Light Gray
+const LABEL_BG_COLOR: Rgb<u8> = Rgb([0, 0, 0]);         // Black background
+
+// Label types for different positioning strategies
+#[derive(Clone, Copy)]
+enum LabelType {
+    IPAddress,
+    CableLine,
+}
 
 pub async fn create_map(
     from: &Location,
@@ -54,6 +67,10 @@ pub async fn create_map(
     
     // Add map elements (scale, labels, etc.)
     add_map_legend(&mut img, from, to, path, width, height)?;
+    
+    // Draw labels for IP addresses and cables
+    draw_ip_labels(&mut img, from, to, width, height)?;
+    draw_cable_labels(&mut img, path, width, height)?;
     
     // Save the image
     img.save(output_path)?;
@@ -574,3 +591,248 @@ fn draw_thick_shortest_path_across_dateline(
         draw_thick_line(img, x_left_edge, y_left_edge, x2, y2, color, thickness, width, height);
     }
 }
+
+// Draw labels for IP addresses with connecting lines
+fn draw_ip_labels(img: &mut RgbImage, from: &Location, to: &Location, width: u32, height: u32) -> Result<()> {
+    let font = load_arial_font()?;
+    let font_scale = calculate_font_scale(width);
+    
+    // Draw source IP label
+    let source_label = format!("{}", from.ip);
+    draw_attached_label(
+        img,
+        &source_label,
+        from.longitude,
+        from.latitude,
+        &font,
+        font_scale,
+        width,
+        height,
+        true,
+        LabelType::IPAddress
+    )?;
+    
+    // Draw destination IP label  
+    let dest_label = format!("{}", to.ip);
+    draw_attached_label(
+        img,
+        &dest_label,
+        to.longitude,
+        to.latitude,
+        &font,
+        font_scale,
+        width,
+        height,
+        false,
+        LabelType::IPAddress
+    )?;
+    
+    Ok(())
+}
+
+// Draw labels for cable lines with connecting lines to cable centers
+fn draw_cable_labels(img: &mut RgbImage, path: &RoutingPath, width: u32, height: u32) -> Result<()> {
+    let font = load_arial_font()?;
+    let font_scale = calculate_font_scale(width);
+    
+    // Draw labels for cable segments that have meaningful names (not generic waypoints)
+    for segment in &path.path_segments {
+        if let Some(ref cable_name) = segment.cable_name {
+            // Only show labels for actual cable company names or specific cable identifiers
+            // Skip generic waypoint labels
+            if is_meaningful_cable_name(cable_name) {
+                // Calculate midpoint of the cable segment  
+                let mid_lon = (segment.from.x() + segment.to.x()) / 2.0;
+                let mid_lat = (segment.from.y() + segment.to.y()) / 2.0;
+                
+                draw_attached_label(
+                    img,
+                    cable_name,
+                    mid_lon,
+                    mid_lat,
+                    &font,
+                    font_scale,
+                    width,
+                    height,
+                    true,
+                    LabelType::CableLine
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// Check if a cable name is meaningful and worth displaying
+fn is_meaningful_cable_name(name: &str) -> bool {
+    // Skip generic waypoint labels
+    if name.contains("Cable Waypoint") || 
+       name.contains("Waypoint") ||
+       name.eq("Unknown Cable") ||
+       name.is_empty() {
+        return false;
+    }
+    
+    // Show labels for specific cable identifiers, company names, or cable systems
+    name.contains("TAT-") ||        // Trans-Atlantic cables (e.g., TAT-14)
+    name.contains("TPC-") ||        // Trans-Pacific cables (e.g., TPC-5)
+    name.contains("SEA-ME-WE") ||   // Southeast Asia–Middle East–Western Europe cable system
+    name.contains("FLAG") ||        // Fiber-optic Link Around the Globe
+    name.contains("Atlantic") ||    // Atlantic cable systems
+    name.contains("Pacific") ||     // Pacific cable systems
+    name.contains("Europe") ||      // European cable systems
+    name.contains("Asia") ||        // Asian cable systems
+    name.contains("Cable System") || // Generic cable system names
+    name.contains("Submarine") ||   // Submarine cable names
+    name.contains("Fiber") ||       // Fiber optic cables
+    name.len() > 10                 // Assume longer names are specific cable identifiers
+}
+
+// Load Arial font from system
+fn load_arial_font() -> Result<Font<'static>> {
+    // Try direct path to known fonts first, then use findfont as fallback
+    let font_path = if std::path::Path::new("/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf").exists() {
+        Some("/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf".into())
+    } else if std::path::Path::new("/usr/share/fonts/dejavu/DejaVuSans.ttf").exists() {
+        Some("/usr/share/fonts/dejavu/DejaVuSans.ttf".into())
+    } else if std::path::Path::new("/usr/share/fonts/liberation/LiberationSans-Regular.ttf").exists() {
+        Some("/usr/share/fonts/liberation/LiberationSans-Regular.ttf".into())
+    } else {
+        // Fallback to findfont
+        find("Arial")
+            .or_else(|| find("arial"))
+            .or_else(|| find("DejaVu Sans"))
+            .or_else(|| find("DejaVu-Sans"))
+            .or_else(|| find("dejavu-sans"))
+            .or_else(|| find("Liberation Sans"))
+            .or_else(|| find("liberation-sans"))
+            .or_else(|| find("Helvetica"))
+            .or_else(|| find("helvetica"))
+            .or_else(|| find("Ubuntu"))
+            .or_else(|| find("ubuntu"))
+            .or_else(|| find("Noto Sans"))
+            .or_else(|| find("noto-sans"))
+            .or_else(|| find("Adwaita Sans"))
+            .or_else(|| find("adwaita-sans"))
+            .or_else(|| find("sans-serif"))
+            .or_else(|| find("sans"))
+    }.ok_or_else(|| anyhow::anyhow!("Could not find Arial or any suitable fallback font"))?;
+    
+    log::info!("Using font: {:?}", font_path);
+    let font_data = std::fs::read(&font_path)?;
+    let font = Font::try_from_vec(font_data)
+        .ok_or_else(|| anyhow::anyhow!("Failed to parse font data"))?;
+    
+    Ok(font)
+}
+
+// Calculate font scale based on image width (22pt base for 1920px width)
+fn calculate_font_scale(width: u32) -> Scale {
+    let base_size = 22.0; // 22 point font
+    let base_width = 1920.0;
+    let scale_factor = width as f32 / base_width;
+    let scaled_size = base_size * scale_factor;
+    Scale::uniform(scaled_size)
+}
+
+// Draw a text label attached to map line centerlines
+fn draw_attached_label(
+    img: &mut RgbImage,
+    text: &str,
+    lon: f64,
+    lat: f64,
+    font: &Font,
+    scale: Scale,
+    width: u32,
+    height: u32,
+    offset_right: bool,
+    label_type: LabelType,
+) -> Result<()> {
+    let (anchor_x, anchor_y) = lonlat_to_pixel(lon, lat, width, height);
+    
+    // Calculate text dimensions
+    let v_metrics = font.v_metrics(scale);
+    let glyphs: Vec<_> = font.layout(text, scale, point(0.0, v_metrics.ascent)).collect();
+    let text_width = glyphs.iter()
+        .rev()
+        .map(|g| g.position().x + g.unpositioned().h_metrics().advance_width)
+        .next()
+        .unwrap_or(0.0) as u32;
+    let text_height = (v_metrics.ascent - v_metrics.descent) as u32;
+    
+    // Calculate label position based on type and attachment to centerlines
+    let (label_x, label_y, line_attach_x, line_attach_y) = match label_type {
+        LabelType::IPAddress => {
+            // For IP addresses, offset from the point with proper clearance
+            let offset_distance = (40.0 * (width as f32 / 1920.0)) as u32;
+            let label_x = if offset_right {
+                (anchor_x + offset_distance).min(width.saturating_sub(text_width + 10))
+            } else {
+                anchor_x.saturating_sub(offset_distance + text_width).max(10)
+            };
+            let label_y = anchor_y.saturating_sub(text_height / 2).max(10);
+            let line_attach_x = if offset_right { label_x } else { label_x + text_width };
+            let line_attach_y = label_y + text_height / 2;
+            (label_x, label_y, line_attach_x, line_attach_y)
+        },
+        LabelType::CableLine => {
+            // For cable lines, position along the line centerline
+            let offset_distance = (25.0 * (width as f32 / 1920.0)) as u32;
+            let label_x = if offset_right {
+                (anchor_x + offset_distance).min(width.saturating_sub(text_width + 10))
+            } else {
+                anchor_x.saturating_sub(offset_distance + text_width).max(10)
+            };
+            let label_y = anchor_y.saturating_sub(text_height / 2).max(10);
+            let line_attach_x = if offset_right { label_x } else { label_x + text_width };
+            let line_attach_y = label_y + text_height / 2;
+            (label_x, label_y, line_attach_x, line_attach_y)
+        }
+    };
+    
+    // Draw connecting line to centerline
+    draw_line_segment_mut(
+        img,
+        (anchor_x as f32, anchor_y as f32),
+        (line_attach_x as f32, line_attach_y as f32),
+        LABEL_LINE_COLOR
+    );
+    
+    // Draw text background with proper padding
+    let padding = (4.0 * (width as f32 / 1920.0)) as u32;
+    draw_text_background(img, label_x, label_y, text_width + padding * 2, text_height + padding * 2);
+    
+    // Draw text
+    draw_text_mut(
+        img,
+        LABEL_TEXT_COLOR,
+        (label_x + padding) as i32,
+        (label_y + padding) as i32,
+        scale,
+        font,
+        text
+    );
+    
+    Ok(())
+}
+
+// Draw a semi-transparent background for text labels
+fn draw_text_background(img: &mut RgbImage, x: u32, y: u32, width: u32, height: u32) {
+    for dy in 0..height {
+        for dx in 0..width {
+            let px = x + dx;
+            let py = y + dy;
+            if px < img.width() && py < img.height() {
+                // Semi-transparent black background
+                let current = img.get_pixel(px, py);
+                let blended = Rgb([
+                    (current[0] as u16 * 3 + LABEL_BG_COLOR[0] as u16) / 4,
+                    (current[1] as u16 * 3 + LABEL_BG_COLOR[1] as u16) / 4,
+                    (current[2] as u16 * 3 + LABEL_BG_COLOR[2] as u16) / 4,
+                ].map(|v| v as u8));
+                img.put_pixel(px, py, blended);
+            }
+        }
+    }
+}
+
