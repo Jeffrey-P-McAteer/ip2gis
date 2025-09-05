@@ -360,22 +360,23 @@ async fn draw_cable_network(img: &mut RgbImage, width: u32, height: u32, full_ma
     Ok(())
 }
 
-// Render ALL submarine cables from KML dataset with comprehensive parsing
+// Render ALL submarine cables from real-world GeoJSON dataset
 async fn render_all_submarine_cables(img: &mut RgbImage, cache_dir: &PathBuf, width: u32, height: u32) -> Result<u32> {
-    let submarine_file = cache_dir.join("submarine_cables.kml");
+    let submarine_file = cache_dir.join("submarine_cables.geojson");
     let mut cable_count = 0;
     
     if submarine_file.exists() {
-        log::info!("Parsing submarine cables KML dataset: {:?}", submarine_file);
+        log::info!("Parsing real submarine cables GeoJSON dataset: {:?}", submarine_file);
         let content = fs::read_to_string(&submarine_file)?;
         
-        if let Ok(kml) = content.parse::<kml::Kml>() {
-            cable_count = render_kml_comprehensive(img, &kml, &CABLE_SUBMARINE, width, height)?;
+        if let Ok(geojson) = content.parse::<GeoJson>() {
+            cable_count = render_geojson_comprehensive(img, &geojson, &CABLE_SUBMARINE, width, height)?;
+            log::info!("Successfully rendered {} submarine cable features from real dataset", cable_count);
         } else {
-            log::warn!("Failed to parse submarine cables KML file");
+            log::warn!("Failed to parse submarine cables GeoJSON file");
         }
     } else {
-        log::warn!("Submarine cables KML file not found: {:?}", submarine_file);
+        log::warn!("Submarine cables GeoJSON file not found: {:?}", submarine_file);
     }
     
     Ok(cable_count)

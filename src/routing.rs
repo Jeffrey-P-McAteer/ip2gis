@@ -1,7 +1,6 @@
 use anyhow::{Result, Context};
 use geo::{Point, HaversineDistance};
 use geojson::GeoJson;
-use kml::Kml;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -91,25 +90,23 @@ pub async fn load_all_cables(cache_dir: &PathBuf) -> Result<Vec<Cable>> {
 }
 
 async fn load_submarine_cables(cache_dir: &PathBuf) -> Result<Vec<Cable>> {
-    let cable_file = cache_dir.join("submarine_cables.kml");
+    let cable_file = cache_dir.join("submarine_cables.geojson");
     
     if !cable_file.exists() {
         log::warn!("Submarine cables file not found: {:?}", cable_file);
         return Ok(vec![]);
     }
     
-    let content = fs::read_to_string(&cable_file)
-        .context("Failed to read submarine cables file")?;
+    let content = fs::read_to_string(&cable_file)?;
     
-    // Parse KML content
-    match content.parse::<Kml>() {
-        Ok(kml) => {
-            let cables = parse_kml_cables(kml, CableType::Submarine)?;
+    match content.parse::<GeoJson>() {
+        Ok(geojson) => {
+            let cables = parse_geojson_cables(geojson, CableType::Submarine)?;
             log::info!("Loaded {} submarine cables", cables.len());
             Ok(cables)
         },
         Err(e) => {
-            log::warn!("Failed to parse KML file: {}", e);
+            log::warn!("Failed to parse GeoJSON file: {}", e);
             Ok(vec![])
         }
     }
@@ -138,118 +135,8 @@ async fn load_terrestrial_cables(cache_dir: &PathBuf) -> Result<Vec<Cable>> {
     }
 }
 
-fn parse_kml_cables(_kml: Kml, cable_type: CableType) -> Result<Vec<Cable>> {
-    let mut cables = Vec::new();
-    
-    // For now, create synthetic submarine cables representing major routes
-    match cable_type {
-        CableType::Submarine => {
-            cables.push(create_trans_atlantic_cable());
-            cables.push(create_trans_pacific_cable());
-            cables.push(create_dateline_test_cable());
-        },
-        _ => {}
-    }
-    
-    log::info!("Created {} synthetic cables", cables.len());
-    Ok(cables)
-}
 
 
-fn create_trans_atlantic_cable() -> Cable {
-    let path = vec![
-        Point::new(-74.0, 40.7),   // New York
-        Point::new(-50.0, 45.0),  // Mid-Atlantic waypoint
-        Point::new(-30.0, 50.0),  // Mid-Atlantic waypoint 2
-        Point::new(-8.0, 51.5),   // Ireland
-        Point::new(0.1, 51.5),    // London
-    ];
-    
-    let endpoints = vec![
-        CableEndpoint {
-            point: Point::new(-74.0, 40.7),
-            cable_name: "TAT-14".to_string(),
-            cable_type: CableType::Submarine,
-            is_landing_point: true,
-        },
-        CableEndpoint {
-            point: Point::new(0.1, 51.5),
-            cable_name: "TAT-14".to_string(),
-            cable_type: CableType::Submarine,
-            is_landing_point: true,
-        },
-    ];
-    
-    Cable {
-        name: "TAT-14 (Trans-Atlantic)".to_string(),
-        path,
-        cable_type: CableType::Submarine,
-        endpoints,
-    }
-}
-
-fn create_trans_pacific_cable() -> Cable {
-    let path = vec![
-        Point::new(-77.5, 39.03),   // Ashburn, Virginia
-        Point::new(-122.4, 37.8),   // San Francisco
-        Point::new(-157.8, 21.3),   // Hawaii
-        Point::new(175.0, 20.0),    // Midway point - east of dateline
-        Point::new(-175.0, -15.0),  // Fiji area - west of dateline (crosses dateline!)
-        Point::new(153.0, -27.5),   // Brisbane, Australia
-    ];
-    
-    let endpoints = vec![
-        CableEndpoint {
-            point: Point::new(-77.5, 39.03),
-            cable_name: "TPC-5".to_string(),
-            cable_type: CableType::Submarine,
-            is_landing_point: true,
-        },
-        CableEndpoint {
-            point: Point::new(153.0, -27.5),
-            cable_name: "TPC-5".to_string(),
-            cable_type: CableType::Submarine,
-            is_landing_point: true,
-        },
-    ];
-    
-    Cable {
-        name: "TPC-5 (Trans-Pacific)".to_string(),
-        path,
-        cable_type: CableType::Submarine,
-        endpoints,
-    }
-}
-
-fn create_dateline_test_cable() -> Cable {
-    // Create a cable that explicitly crosses the dateline for testing
-    let path = vec![
-        Point::new(170.0, 0.0),     // East of dateline
-        Point::new(-170.0, 0.0),   // West of dateline - should cross!
-    ];
-    
-    let endpoints = vec![
-        CableEndpoint {
-            point: Point::new(170.0, 0.0),
-            cable_name: "Dateline-Test".to_string(),
-            cable_type: CableType::Submarine,
-            is_landing_point: true,
-        },
-        CableEndpoint {
-            point: Point::new(-170.0, 0.0),
-            cable_name: "Dateline-Test".to_string(),
-            cable_type: CableType::Submarine,
-            is_landing_point: true,
-        },
-    ];
-    
-    Cable {
-        name: "Dateline Test Cable".to_string(),
-        path,
-        cable_type: CableType::Submarine,
-        endpoints,
-    }
-}
 
 fn parse_geojson_cables(geojson: GeoJson, cable_type: CableType) -> Result<Vec<Cable>> {
     let mut cables = Vec::new();
