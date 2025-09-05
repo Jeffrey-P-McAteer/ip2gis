@@ -75,7 +75,7 @@ pub async fn find_path(from: &Location, to: &Location, cache_dir: &PathBuf) -> R
     Ok(path)
 }
 
-async fn load_all_cables(cache_dir: &PathBuf) -> Result<Vec<Cable>> {
+pub async fn load_all_cables(cache_dir: &PathBuf) -> Result<Vec<Cable>> {
     let mut cables = Vec::new();
     
     // Load submarine cables

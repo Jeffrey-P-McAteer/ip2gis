@@ -9,7 +9,7 @@ use imageproc::drawing::{draw_text_mut, draw_line_segment_mut};
 use findfont::find;
 
 use crate::geolocation::Location;
-use crate::routing::{RoutingPath, CableType};
+use crate::routing::{RoutingPath, CableType, Cable};
 
 // Map projection constants
 const MAP_WIDTH: u32 = 3600;  // High resolution base
@@ -42,6 +42,7 @@ pub async fn create_map(
     output_path: &PathBuf,
     width: u32,
     height: u32,
+    full_map: bool,
 ) -> Result<()> {
     log::info!("Creating world map visualization: {}x{}", width, height);
     
@@ -49,7 +50,7 @@ pub async fn create_map(
     let mut img = create_world_map(width, height).await?;
     
     // Draw cable infrastructure
-    draw_cable_network(&mut img, width, height).await?;
+    draw_cable_network(&mut img, width, height, full_map).await?;
     
     // Draw the routing path
     draw_routing_path(&mut img, path, width, height)?;
@@ -281,23 +282,414 @@ fn draw_graticule(img: &mut RgbImage, width: u32, height: u32) -> Result<()> {
     Ok(())
 }
 
-async fn draw_cable_network(img: &mut RgbImage, width: u32, height: u32) -> Result<()> {
+// Create a comprehensive map showing all known network infrastructure
+pub async fn create_full_map(
+    output_path: &PathBuf,
+    width: u32,
+    height: u32,
+    cache_dir: &PathBuf,
+) -> Result<()> {
+    log::info!("Creating full network infrastructure map: {}x{}", width, height);
+    
+    // Create base world map
+    let mut img = create_world_map(width, height).await?;
+    
+    // Parse and render ALL submarine cables from KML dataset
+    let submarine_count = render_all_submarine_cables(&mut img, cache_dir, width, height).await?;
+    log::info!("Rendered {} submarine cable features", submarine_count);
+    
+    // Parse and render ALL terrestrial cables from GeoJSON dataset  
+    let terrestrial_count = render_all_terrestrial_cables(&mut img, cache_dir, width, height).await?;
+    log::info!("Rendered {} terrestrial cable features", terrestrial_count);
+    
+    // Also render synthetic cables for reference
+    let synthetic_count = render_synthetic_cables(&mut img, cache_dir, width, height).await?;
+    log::info!("Rendered {} synthetic cable routes", synthetic_count);
+    
+    // Save the image
+    img.save(output_path)?;
+    log::info!("Full network map saved successfully to: {:?}", output_path);
+    log::info!("Total rendered: {} submarine + {} terrestrial + {} synthetic cables", 
+               submarine_count, terrestrial_count, synthetic_count);
+    
+    Ok(())
+}
+
+async fn draw_cable_network(img: &mut RgbImage, width: u32, height: u32, full_map: bool) -> Result<()> {
     let cache_dir = crate::cache::get_cache_dir()?;
     
-    // Draw submarine cables
-    let submarine_file = cache_dir.join("submarine_cables.kml");
-    if submarine_file.exists() {
-        // Parse and draw submarine cables (implementation depends on actual KML structure)
-        log::info!("Drawing submarine cables");
-        // TODO: Parse KML and draw cables
+    if full_map {
+        log::info!("Drawing complete cable infrastructure (--full-map mode)");
+        
+        // Draw all available submarine cables
+        let submarine_file = cache_dir.join("submarine_cables.kml");
+        if submarine_file.exists() {
+            log::info!("Loading and drawing submarine cables from KML");
+            let content = fs::read_to_string(&submarine_file)?;
+            if let Ok(kml) = content.parse::<kml::Kml>() {
+                render_kml_comprehensive(img, &kml, &CABLE_SUBMARINE, width, height)?;
+            }
+        }
+        
+        // Draw all available terrestrial cables
+        let terrestrial_file = cache_dir.join("terrestrial_cables.geojson");
+        if terrestrial_file.exists() {
+            log::info!("Loading and drawing terrestrial cables from GeoJSON");
+            let content = fs::read_to_string(&terrestrial_file)?;
+            if let Ok(geojson) = content.parse::<GeoJson>() {
+                draw_cable_geojson(img, &geojson, &CABLE_TERRESTRIAL, width, height)?;
+            }
+        }
+        
+        // Also draw the synthetic cables for coverage in areas without real data
+        draw_synthetic_cables(img, width, height).await?;
+    } else {
+        // Normal mode - only draw minimal cable infrastructure
+        log::info!("Drawing minimal cable infrastructure (normal mode)");
+        
+        // Draw terrestrial cables if available
+        let terrestrial_file = cache_dir.join("terrestrial_cables.geojson");
+        if terrestrial_file.exists() {
+            let content = fs::read_to_string(&terrestrial_file)?;
+            if let Ok(geojson) = content.parse::<GeoJson>() {
+                draw_cable_geojson(img, &geojson, &CABLE_TERRESTRIAL, width, height)?;
+            }
+        }
     }
     
-    // Draw terrestrial cables
+    Ok(())
+}
+
+// Render ALL submarine cables from KML dataset with comprehensive parsing
+async fn render_all_submarine_cables(img: &mut RgbImage, cache_dir: &PathBuf, width: u32, height: u32) -> Result<u32> {
+    let submarine_file = cache_dir.join("submarine_cables.kml");
+    let mut cable_count = 0;
+    
+    if submarine_file.exists() {
+        log::info!("Parsing submarine cables KML dataset: {:?}", submarine_file);
+        let content = fs::read_to_string(&submarine_file)?;
+        
+        if let Ok(kml) = content.parse::<kml::Kml>() {
+            cable_count = render_kml_comprehensive(img, &kml, &CABLE_SUBMARINE, width, height)?;
+        } else {
+            log::warn!("Failed to parse submarine cables KML file");
+        }
+    } else {
+        log::warn!("Submarine cables KML file not found: {:?}", submarine_file);
+    }
+    
+    Ok(cable_count)
+}
+
+// Render ALL terrestrial cables from GeoJSON dataset with comprehensive parsing
+async fn render_all_terrestrial_cables(img: &mut RgbImage, cache_dir: &PathBuf, width: u32, height: u32) -> Result<u32> {
     let terrestrial_file = cache_dir.join("terrestrial_cables.geojson");
+    let mut cable_count = 0;
+    
     if terrestrial_file.exists() {
+        log::info!("Parsing terrestrial cables GeoJSON dataset: {:?}", terrestrial_file);
         let content = fs::read_to_string(&terrestrial_file)?;
+        
         if let Ok(geojson) = content.parse::<GeoJson>() {
-            draw_cable_geojson(img, &geojson, &CABLE_TERRESTRIAL, width, height)?;
+            cable_count = render_geojson_comprehensive(img, &geojson, &CABLE_TERRESTRIAL, width, height)?;
+        } else {
+            log::warn!("Failed to parse terrestrial cables GeoJSON file");
+        }
+    } else {
+        log::warn!("Terrestrial cables GeoJSON file not found: {:?}", terrestrial_file);
+    }
+    
+    Ok(cable_count)
+}
+
+// Render synthetic cables for reference
+async fn render_synthetic_cables(img: &mut RgbImage, cache_dir: &PathBuf, width: u32, height: u32) -> Result<u32> {
+    let cables = crate::routing::load_all_cables(cache_dir).await?;
+    let mut cable_count = 0;
+    
+    for cable in &cables {
+        // Draw cable path
+        for window in cable.path.windows(2) {
+            let from_point = &window[0];
+            let to_point = &window[1];
+            
+            draw_thick_line_with_dateline_handling(
+                img,
+                from_point.x(),
+                from_point.y(),
+                to_point.x(),
+                to_point.y(),
+                &CABLE_SUBMARINE,
+                2,
+                width,
+                height
+            );
+        }
+        
+        // Draw waypoints
+        for point in &cable.path {
+            let (x, y) = lonlat_to_pixel(point.x(), point.y(), width, height);
+            draw_waypoint_marker(img, x, y, &CABLE_SUBMARINE, width, height);
+        }
+        
+        cable_count += 1;
+    }
+    
+    Ok(cable_count)
+}
+
+// Draw a waypoint marker (small filled circle)
+fn draw_waypoint_marker(img: &mut RgbImage, x: u32, y: u32, color: &Rgb<u8>, width: u32, height: u32) {
+    let radius = 2;
+    
+    for dy in 0..=(radius * 2) {
+        for dx in 0..=(radius * 2) {
+            let px = x.saturating_sub(radius).saturating_add(dx);
+            let py = y.saturating_sub(radius).saturating_add(dy);
+            
+            if px < width && py < height {
+                let dist_sq = ((dx as i32 - radius as i32).pow(2) + (dy as i32 - radius as i32).pow(2)) as f32;
+                if dist_sq <= (radius as f32).powi(2) {
+                    img.put_pixel(px, py, *color);
+                }
+            }
+        }
+    }
+}
+
+// Comprehensive KML parsing that counts and renders every feature
+fn render_kml_comprehensive(img: &mut RgbImage, kml: &kml::Kml, color: &Rgb<u8>, width: u32, height: u32) -> Result<u32> {
+    use kml::Kml;
+    let mut feature_count = 0;
+    
+    fn process_kml_element(element: &Kml, img: &mut RgbImage, color: &Rgb<u8>, width: u32, height: u32, count: &mut u32) -> Result<()> {
+        match element {
+            Kml::KmlDocument(document) => {
+                log::debug!("Processing KML document with {} elements", document.elements.len());
+                for element in &document.elements {
+                    process_kml_element(element, img, color, width, height, count)?;
+                }
+            },
+            Kml::Folder { elements, .. } => {
+                log::debug!("Processing KML folder with {} elements", elements.len());
+                for element in elements {
+                    process_kml_element(element, img, color, width, height, count)?;
+                }
+            },
+            Kml::Placemark(placemark) => {
+                if let Some(ref geometry) = placemark.geometry {
+                    let rendered = render_kml_geometry_comprehensive(img, geometry, color, width, height)?;
+                    if rendered > 0 {
+                        *count += 1;
+                        log::debug!("Rendered placemark: {}", placemark.name.as_deref().unwrap_or("unnamed"));
+                    }
+                }
+            },
+            _ => {
+                log::debug!("Skipping KML element: {:?}", std::mem::discriminant(element));
+            }
+        }
+        Ok(())
+    }
+    
+    process_kml_element(kml, img, color, width, height, &mut feature_count)?;
+    Ok(feature_count)
+}
+
+// Comprehensive KML geometry rendering with counting
+fn render_kml_geometry_comprehensive(img: &mut RgbImage, geometry: &kml::types::Geometry, color: &Rgb<u8>, width: u32, height: u32) -> Result<u32> {
+    let mut rendered_count = 0;
+    
+    match geometry {
+        kml::types::Geometry::LineString(linestring) => {
+            let coords: Vec<[f64; 2]> = linestring.coords.iter()
+                .map(|coord| [coord.x, coord.y])
+                .collect();
+            if coords.len() >= 2 {
+                render_coordinate_linestring_with_waypoints(img, &coords, color, width, height)?;
+                rendered_count = 1;
+            }
+        },
+        kml::types::Geometry::MultiGeometry(multi) => {
+            for geom in &multi.geometries {
+                rendered_count += render_kml_geometry_comprehensive(img, geom, color, width, height)?;
+            }
+        },
+        kml::types::Geometry::Point(point) => {
+            let (x, y) = lonlat_to_pixel(point.coord.x, point.coord.y, width, height);
+            draw_waypoint_marker(img, x, y, color, width, height);
+            rendered_count = 1;
+        },
+        kml::types::Geometry::Polygon(polygon) => {
+            let coords: Vec<[f64; 2]> = polygon.outer.coords.iter()
+                .map(|coord| [coord.x, coord.y])
+                .collect();
+            if coords.len() >= 2 {
+                render_coordinate_linestring_with_waypoints(img, &coords, color, width, height)?;
+                rendered_count = 1;
+            }
+        },
+        _ => {
+            log::debug!("Unhandled KML geometry type: {:?}", std::mem::discriminant(geometry));
+        }
+    }
+    
+    Ok(rendered_count)
+}
+
+// Draw a linestring from coordinate array with waypoints
+fn render_coordinate_linestring_with_waypoints(img: &mut RgbImage, coords: &[[f64; 2]], color: &Rgb<u8>, width: u32, height: u32) -> Result<()> {
+    // Draw the line segments
+    for window in coords.windows(2) {
+        let lon1 = window[0][0];
+        let lat1 = window[0][1];
+        let lon2 = window[1][0];
+        let lat2 = window[1][1];
+        
+        draw_line_with_dateline_handling(img, lon1, lat1, lon2, lat2, color, width, height);
+    }
+    
+    // Draw waypoint markers at each coordinate
+    for coord in coords {
+        let (x, y) = lonlat_to_pixel(coord[0], coord[1], width, height);
+        draw_waypoint_marker(img, x, y, color, width, height);
+    }
+    
+    Ok(())
+}
+
+// Comprehensive GeoJSON parsing that counts and renders every feature
+fn render_geojson_comprehensive(img: &mut RgbImage, geojson: &GeoJson, color: &Rgb<u8>, width: u32, height: u32) -> Result<u32> {
+    let mut feature_count = 0;
+    
+    match geojson {
+        GeoJson::FeatureCollection(fc) => {
+            log::debug!("Processing GeoJSON FeatureCollection with {} features", fc.features.len());
+            for (i, feature) in fc.features.iter().enumerate() {
+                if let Some(ref geometry) = feature.geometry {
+                    let rendered = render_geojson_geometry_comprehensive(img, &geometry.value, color, width, height)?;
+                    if rendered > 0 {
+                        feature_count += 1;
+                        if i % 100 == 0 {
+                            log::debug!("Processed {} features, rendered {} cables so far", i, feature_count);
+                        }
+                    }
+                }
+            }
+        },
+        GeoJson::Feature(feature) => {
+            if let Some(ref geometry) = feature.geometry {
+                let rendered = render_geojson_geometry_comprehensive(img, &geometry.value, color, width, height)?;
+                if rendered > 0 {
+                    feature_count = 1;
+                }
+            }
+        },
+        GeoJson::Geometry(geometry) => {
+            let rendered = render_geojson_geometry_comprehensive(img, &geometry.value, color, width, height)?;
+            if rendered > 0 {
+                feature_count = 1;
+            }
+        }
+    }
+    
+    Ok(feature_count)
+}
+
+// Comprehensive GeoJSON geometry rendering
+fn render_geojson_geometry_comprehensive(img: &mut RgbImage, geometry: &geojson::Value, color: &Rgb<u8>, width: u32, height: u32) -> Result<u32> {
+    let mut rendered_count = 0;
+    
+    match geometry {
+        geojson::Value::LineString(coords) => {
+            let coords_2d: Vec<[f64; 2]> = coords.iter()
+                .map(|coord| [coord[0], coord[1]])
+                .collect();
+            if coords_2d.len() >= 2 {
+                render_coordinate_linestring_with_waypoints(img, &coords_2d, color, width, height)?;
+                rendered_count = 1;
+            }
+        },
+        geojson::Value::MultiLineString(lines) => {
+            for line in lines {
+                let coords_2d: Vec<[f64; 2]> = line.iter()
+                    .map(|coord| [coord[0], coord[1]])
+                    .collect();
+                if coords_2d.len() >= 2 {
+                    render_coordinate_linestring_with_waypoints(img, &coords_2d, color, width, height)?;
+                    rendered_count += 1;
+                }
+            }
+        },
+        geojson::Value::Point(coord) => {
+            let (x, y) = lonlat_to_pixel(coord[0], coord[1], width, height);
+            draw_waypoint_marker(img, x, y, color, width, height);
+            rendered_count = 1;
+        },
+        geojson::Value::MultiPoint(points) => {
+            for point in points {
+                let (x, y) = lonlat_to_pixel(point[0], point[1], width, height);
+                draw_waypoint_marker(img, x, y, color, width, height);
+                rendered_count += 1;
+            }
+        },
+        geojson::Value::Polygon(rings) => {
+            if let Some(exterior_ring) = rings.first() {
+                let coords_2d: Vec<[f64; 2]> = exterior_ring.iter()
+                    .map(|coord| [coord[0], coord[1]])
+                    .collect();
+                if coords_2d.len() >= 2 {
+                    render_coordinate_linestring_with_waypoints(img, &coords_2d, color, width, height)?;
+                    rendered_count = 1;
+                }
+            }
+        },
+        geojson::Value::MultiPolygon(polygons) => {
+            for polygon in polygons {
+                if let Some(exterior_ring) = polygon.first() {
+                    let coords_2d: Vec<[f64; 2]> = exterior_ring.iter()
+                        .map(|coord| [coord[0], coord[1]])
+                        .collect();
+                    if coords_2d.len() >= 2 {
+                        render_coordinate_linestring_with_waypoints(img, &coords_2d, color, width, height)?;
+                        rendered_count += 1;
+                    }
+                }
+            }
+        },
+        geojson::Value::GeometryCollection(geometries) => {
+            for geom in geometries {
+                rendered_count += render_geojson_geometry_comprehensive(img, &geom.value, color, width, height)?;
+            }
+        }
+    }
+    
+    Ok(rendered_count)
+}
+
+// Draw synthetic cables for comprehensive coverage
+async fn draw_synthetic_cables(img: &mut RgbImage, width: u32, height: u32) -> Result<()> {
+    let cache_dir = crate::cache::get_cache_dir()?;
+    
+    // Load all synthetic cables from the routing system
+    let cables = crate::routing::load_all_cables(&cache_dir).await?;
+    
+    for cable in &cables {
+        // Draw cable path
+        for window in cable.path.windows(2) {
+            let from_point = &window[0];
+            let to_point = &window[1];
+            
+            draw_line_with_dateline_handling(
+                img,
+                from_point.x(),
+                from_point.y(),
+                to_point.x(),
+                to_point.y(),
+                &CABLE_SUBMARINE,
+                width,
+                height
+            );
         }
     }
     
