@@ -146,6 +146,7 @@ fn parse_kml_cables(_kml: Kml, cable_type: CableType) -> Result<Vec<Cable>> {
         CableType::Submarine => {
             cables.push(create_trans_atlantic_cable());
             cables.push(create_trans_pacific_cable());
+            cables.push(create_dateline_test_cable());
         },
         _ => {}
     }
@@ -189,10 +190,12 @@ fn create_trans_atlantic_cable() -> Cable {
 
 fn create_trans_pacific_cable() -> Cable {
     let path = vec![
-        Point::new(-77.5, 39.03),  // Ashburn, Virginia (approximate)
-        Point::new(-122.4, 37.8),  // San Francisco
-        Point::new(-157.8, 21.3),  // Hawaii
-        Point::new(153.0, -27.5),  // Brisbane, Australia (approximate)
+        Point::new(-77.5, 39.03),   // Ashburn, Virginia
+        Point::new(-122.4, 37.8),   // San Francisco
+        Point::new(-157.8, 21.3),   // Hawaii
+        Point::new(175.0, 20.0),    // Midway point - east of dateline
+        Point::new(-175.0, -15.0),  // Fiji area - west of dateline (crosses dateline!)
+        Point::new(153.0, -27.5),   // Brisbane, Australia
     ];
     
     let endpoints = vec![
@@ -212,6 +215,36 @@ fn create_trans_pacific_cable() -> Cable {
     
     Cable {
         name: "TPC-5 (Trans-Pacific)".to_string(),
+        path,
+        cable_type: CableType::Submarine,
+        endpoints,
+    }
+}
+
+fn create_dateline_test_cable() -> Cable {
+    // Create a cable that explicitly crosses the dateline for testing
+    let path = vec![
+        Point::new(170.0, 0.0),     // East of dateline
+        Point::new(-170.0, 0.0),   // West of dateline - should cross!
+    ];
+    
+    let endpoints = vec![
+        CableEndpoint {
+            point: Point::new(170.0, 0.0),
+            cable_name: "Dateline-Test".to_string(),
+            cable_type: CableType::Submarine,
+            is_landing_point: true,
+        },
+        CableEndpoint {
+            point: Point::new(-170.0, 0.0),
+            cable_name: "Dateline-Test".to_string(),
+            cable_type: CableType::Submarine,
+            is_landing_point: true,
+        },
+    ];
+    
+    Cable {
+        name: "Dateline Test Cable".to_string(),
         path,
         cable_type: CableType::Submarine,
         endpoints,

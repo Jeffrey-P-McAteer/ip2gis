@@ -198,9 +198,12 @@ fn fill_polygon(img: &mut RgbImage, ring: &Vec<Vec<f64>>, color: &Rgb<u8>, width
 
 fn render_linestring(img: &mut RgbImage, linestring: &Vec<Vec<f64>>, color: &Rgb<u8>, width: u32, height: u32) -> Result<()> {
     for window in linestring.windows(2) {
-        let (x1, y1) = lonlat_to_pixel(window[0][0], window[0][1], width, height);
-        let (x2, y2) = lonlat_to_pixel(window[1][0], window[1][1], width, height);
-        draw_line(img, x1, y1, x2, y2, color, width, height);
+        let lon1 = window[0][0];
+        let lat1 = window[0][1];
+        let lon2 = window[1][0];
+        let lat2 = window[1][1];
+        
+        draw_line_with_dateline_handling(img, lon1, lat1, lon2, lat2, color, width, height);
     }
     Ok(())
 }
@@ -322,9 +325,12 @@ fn draw_cable_geometry(img: &mut RgbImage, geometry: &geojson::Geometry, color: 
 
 fn draw_thick_linestring(img: &mut RgbImage, linestring: &Vec<Vec<f64>>, color: &Rgb<u8>, thickness: u32, width: u32, height: u32) -> Result<()> {
     for window in linestring.windows(2) {
-        let (x1, y1) = lonlat_to_pixel(window[0][0], window[0][1], width, height);
-        let (x2, y2) = lonlat_to_pixel(window[1][0], window[1][1], width, height);
-        draw_thick_line(img, x1, y1, x2, y2, color, thickness, width, height);
+        let lon1 = window[0][0];
+        let lat1 = window[0][1];
+        let lon2 = window[1][0];
+        let lat2 = window[1][1];
+        
+        draw_thick_line_with_dateline_handling(img, lon1, lat1, lon2, lat2, color, thickness, width, height);
     }
     Ok(())
 }
@@ -356,11 +362,13 @@ fn draw_routing_path(img: &mut RgbImage, path: &RoutingPath, width: u32, height:
             CableType::Unknown => Rgb([255, 255, 255]), // White for unknown
         };
         
-        let (x1, y1) = lonlat_to_pixel(segment.from.x(), segment.from.y(), width, height);
-        let (x2, y2) = lonlat_to_pixel(segment.to.x(), segment.to.y(), width, height);
+        let lon1 = segment.from.x();
+        let lat1 = segment.from.y();
+        let lon2 = segment.to.x();
+        let lat2 = segment.to.y();
         
-        // Draw thick line for the route
-        draw_thick_line(img, x1, y1, x2, y2, &color, 3, width, height);
+        // Draw thick line for the route with dateline handling
+        draw_thick_line_with_dateline_handling(img, lon1, lat1, lon2, lat2, &color, 3, width, height);
     }
     
     Ok(())
@@ -445,4 +453,124 @@ fn _pixel_to_lonlat(x: u32, y: u32, width: u32, height: u32) -> (f64, f64) {
     let lon = (x as f64 / width as f64) * 360.0 - 180.0;
     let lat = 90.0 - (y as f64 / height as f64) * 180.0;
     (lon, lat)
+}
+
+// Check if a line would create a visually incorrect long line across the map
+fn needs_dateline_split(lon1: f64, lon2: f64) -> bool {
+    // Only split if the line would span more than 300° on the map
+    // This is much more conservative and avoids unnecessary splits
+    let pixel_span = (lon1 - lon2).abs();
+    pixel_span > 300.0
+}
+
+// Draw a line with simple dateline handling
+fn draw_line_with_dateline_handling(
+    img: &mut RgbImage, 
+    lon1: f64, lat1: f64, 
+    lon2: f64, lat2: f64, 
+    color: &Rgb<u8>, 
+    width: u32, 
+    height: u32
+) {
+    // Calculate shortest distance considering world wrap
+    let direct_diff = (lon2 - lon1).abs();
+    let wrap_diff = 360.0 - direct_diff;
+    
+    if wrap_diff < direct_diff {
+        // Shorter path crosses dateline - split at screen edges
+        draw_shortest_path_across_dateline(img, lon1, lat1, lon2, lat2, color, width, height);
+    } else {
+        // Direct path is shorter - draw normally
+        let (x1, y1) = lonlat_to_pixel(lon1, lat1, width, height);
+        let (x2, y2) = lonlat_to_pixel(lon2, lat2, width, height);
+        draw_line(img, x1, y1, x2, y2, color, width, height);
+    }
+}
+
+// Draw a thick line with simple dateline handling
+fn draw_thick_line_with_dateline_handling(
+    img: &mut RgbImage, 
+    lon1: f64, lat1: f64, 
+    lon2: f64, lat2: f64, 
+    color: &Rgb<u8>, 
+    thickness: u32,
+    width: u32, 
+    height: u32
+) {
+    // Calculate shortest distance considering world wrap
+    let direct_diff = (lon2 - lon1).abs();
+    let wrap_diff = 360.0 - direct_diff;
+    
+    if wrap_diff < direct_diff {
+        // Shorter path crosses dateline - split at screen edges
+        draw_thick_shortest_path_across_dateline(img, lon1, lat1, lon2, lat2, color, thickness, width, height);
+    } else {
+        // Direct path is shorter - draw normally
+        let (x1, y1) = lonlat_to_pixel(lon1, lat1, width, height);
+        let (x2, y2) = lonlat_to_pixel(lon2, lat2, width, height);
+        draw_thick_line(img, x1, y1, x2, y2, color, thickness, width, height);
+    }
+}
+
+// Draw shortest path across dateline by splitting at screen edges
+fn draw_shortest_path_across_dateline(
+    img: &mut RgbImage, 
+    lon1: f64, lat1: f64, 
+    lon2: f64, lat2: f64, 
+    color: &Rgb<u8>, 
+    width: u32, 
+    height: u32
+) {
+    // Determine which direction gives the shorter path
+    if lon1 < lon2 {
+        // lon2 is east of lon1, but shortest path goes west (lon1 -> -180, 180 -> lon2)
+        let (x1, y1) = lonlat_to_pixel(lon1, lat1, width, height);
+        let (x_left_edge, y_left_edge) = lonlat_to_pixel(-180.0, lat1, width, height);
+        draw_line(img, x1, y1, x_left_edge, y_left_edge, color, width, height);
+        
+        let (x_right_edge, y_right_edge) = lonlat_to_pixel(180.0, lat2, width, height);
+        let (x2, y2) = lonlat_to_pixel(lon2, lat2, width, height);
+        draw_line(img, x_right_edge, y_right_edge, x2, y2, color, width, height);
+    } else {
+        // lon1 is east of lon2, but shortest path goes east (lon1 -> 180, -180 -> lon2)
+        let (x1, y1) = lonlat_to_pixel(lon1, lat1, width, height);
+        let (x_right_edge, y_right_edge) = lonlat_to_pixel(180.0, lat1, width, height);
+        draw_line(img, x1, y1, x_right_edge, y_right_edge, color, width, height);
+        
+        let (x_left_edge, y_left_edge) = lonlat_to_pixel(-180.0, lat2, width, height);
+        let (x2, y2) = lonlat_to_pixel(lon2, lat2, width, height);
+        draw_line(img, x_left_edge, y_left_edge, x2, y2, color, width, height);
+    }
+}
+
+// Draw thick shortest path across dateline by splitting at screen edges
+fn draw_thick_shortest_path_across_dateline(
+    img: &mut RgbImage, 
+    lon1: f64, lat1: f64, 
+    lon2: f64, lat2: f64, 
+    color: &Rgb<u8>, 
+    thickness: u32,
+    width: u32, 
+    height: u32
+) {
+    // Determine which direction gives the shorter path
+    if lon1 < lon2 {
+        // lon2 is east of lon1, but shortest path goes west (lon1 -> -180, 180 -> lon2)
+        let (x1, y1) = lonlat_to_pixel(lon1, lat1, width, height);
+        let (x_left_edge, y_left_edge) = lonlat_to_pixel(-180.0, lat1, width, height);
+        draw_thick_line(img, x1, y1, x_left_edge, y_left_edge, color, thickness, width, height);
+        
+        let (x_right_edge, y_right_edge) = lonlat_to_pixel(180.0, lat2, width, height);
+        let (x2, y2) = lonlat_to_pixel(lon2, lat2, width, height);
+        draw_thick_line(img, x_right_edge, y_right_edge, x2, y2, color, thickness, width, height);
+    } else {
+        // lon1 is east of lon2, but shortest path goes east (lon1 -> 180, -180 -> lon2)
+        let (x1, y1) = lonlat_to_pixel(lon1, lat1, width, height);
+        let (x_right_edge, y_right_edge) = lonlat_to_pixel(180.0, lat1, width, height);
+        draw_thick_line(img, x1, y1, x_right_edge, y_right_edge, color, thickness, width, height);
+        
+        let (x_left_edge, y_left_edge) = lonlat_to_pixel(-180.0, lat2, width, height);
+        let (x2, y2) = lonlat_to_pixel(lon2, lat2, width, height);
+        draw_thick_line(img, x_left_edge, y_left_edge, x2, y2, color, thickness, width, height);
+    }
 }
